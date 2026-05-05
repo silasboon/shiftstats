@@ -1,0 +1,12 @@
+{
+  "domain": "shiftstats",
+  "name": "ShiftStats",
+  "version": "1.0.0",
+  "documentation": "https://github.com/silasboon/shiftstats",
+  "issue_tracker": "https://github.com/silasboon/shiftstats/issues",
+  "dependencies": [],
+  "codeowners": [],
+  "requirements": [],
+  "iot_class": "cloud_polling",
+  "config_flow": true
+}

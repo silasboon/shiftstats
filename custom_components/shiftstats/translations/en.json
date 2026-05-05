@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ShiftStats Configuration",
+        "description": "Connect to a DigitalShift sports platform (LacrosseShift, HockeyShift, SoccerShift, etc.). Find your League ID and Season ID in the stats page URL — for example, in `https://vancouverislandlacrosseleague.ca/stats#/2096/schedule?season_id=10359`, the League ID is **2096** and the Season ID is **10359**.",
+        "data": {
+          "league_id": "League ID",
+          "season_id": "Season ID",
+          "team_name": "Team Name",
+          "player_name": "Player Name",
+          "sport": "Sport",
+          "scan_interval": "Update Interval (minutes)"
+        },
+        "data_description": {
+          "league_id": "Numeric ID from the stats URL (e.g. 2096)",
+          "season_id": "Season ID from the stats URL (e.g. 10359)",
+          "team_name": "Your team's name exactly as shown on the stats site",
+          "player_name": "Player name to track individual statistics for",
+          "scan_interval": "How often to refresh data during normal (non-live) periods"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to the ShiftStats API. Check your internet connection.",
+      "team_not_found": "Team not found in this season. Verify the team name matches the stats site exactly.",
+      "player_not_found": "Player not found on this team. Verify the player name matches the stats site exactly.",
+      "invalid_auth": "Authentication with the ShiftStats API failed.",
+      "unknown": "An unexpected error occurred. Check the Home Assistant logs."
+    },
+    "abort": {
+      "already_configured": "This team is already configured."
+    }
+  }
+}
