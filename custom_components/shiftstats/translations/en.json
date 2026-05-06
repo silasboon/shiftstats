@@ -2,34 +2,63 @@
   "config": {
     "step": {
       "user": {
-        "title": "ShiftStats Configuration",
-        "description": "Connect to a DigitalShift sports platform (LacrosseShift, HockeyShift, SoccerShift, etc.). Find your League ID and Season ID in the stats page URL — for example, in `https://vancouverislandlacrosseleague.ca/stats#/2096/schedule?season_id=10359`, the League ID is **2096** and the Season ID is **10359**.",
+        "title": "ShiftStats — Connect",
+        "description": "Enter your League ID. Find it in the stats page URL — it is the number after `#/` e.g. `https://yourleague.ca/stats#/1234/schedule`. The active season will be detected automatically.",
         "data": {
           "league_id": "League ID",
-          "season_id": "Season ID",
-          "team_name": "Team Name",
-          "player_name": "Player Name",
-          "sport": "Sport",
           "scan_interval": "Update Interval (minutes)"
         },
         "data_description": {
-          "league_id": "Numeric ID from the stats URL (e.g. 2096)",
-          "season_id": "Season ID from the stats URL (e.g. 10359)",
-          "team_name": "Your team's name exactly as shown on the stats site",
-          "player_name": "Player name to track individual statistics for",
-          "scan_interval": "How often to refresh data during normal (non-live) periods"
+          "league_id": "Numeric ID from the stats URL"
+        }
+      },
+      "team": {
+        "title": "ShiftStats — Select Team",
+        "description": "Choose your team from the list below.",
+        "data": {
+          "team_id": "Team"
+        }
+      },
+      "player": {
+        "title": "ShiftStats — Select Players",
+        "description": "Choose one or more players to track individual statistics for.",
+        "data": {
+          "player_ids": "Players"
         }
       }
     },
     "error": {
       "cannot_connect": "Unable to connect to the ShiftStats API. Check your internet connection.",
-      "team_not_found": "Team not found in this season. Verify the team name matches the stats site exactly.",
-      "player_not_found": "Player not found on this team. Verify the player name matches the stats site exactly.",
+      "no_teams_found": "No teams found for this season. Check that the Season ID is correct.",
+      "no_players_found": "Please select at least one player.",
       "invalid_auth": "Authentication with the ShiftStats API failed.",
       "unknown": "An unexpected error occurred. Check the Home Assistant logs."
     },
     "abort": {
       "already_configured": "This team is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ShiftStats — Options",
+        "description": "Currently tracking **{team_name}** in season `{current_season}`. Change the season ID to switch to a new season (e.g. playoffs or next year). The team will be found automatically by name.",
+        "data": {
+          "season_id": "Season ID",
+          "scan_interval": "Update Interval (minutes)"
+        }
+      },
+      "players": {
+        "title": "ShiftStats — Tracked Players",
+        "description": "Select which players to track statistics for.",
+        "data": {
+          "player_ids": "Players"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not find the team in that season. Check the Season ID and try again.",
+      "no_players_found": "Please select at least one player."
     }
   }
 }

@@ -73,9 +73,9 @@ class ShiftStatsCalendar(CoordinatorEntity[ShiftStatsCoordinator], CalendarEntit
         prefix = "vs" if is_home else "@"
         summary = f"{prefix} {opponent}"
 
-        arena = game.get("arena", "")
-        arena_loc = game.get("arena_location", "")
-        location = f"{arena}, {arena_loc}".strip(", ") if arena or arena_loc else None
+        venue = game.get("venue", "")
+        venue_city = game.get("venue_city", "")
+        location = f"{venue}, {venue_city}".strip(", ") if venue or venue_city else None
 
         home_name = game.get("home_team_name", "Home")
         away_name = game.get("away_team_name", "Away")

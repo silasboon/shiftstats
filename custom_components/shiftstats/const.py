@@ -13,6 +13,8 @@ CONF_TEAM_ID = "team_id"
 CONF_DIVISION_ID = "division_id"
 CONF_PLAYER_NAME = "player_name"
 CONF_PLAYER_ID = "player_id"
+CONF_PLAYER_IDS = "player_ids"
+CONF_PLAYER_NAMES = "player_names"
 CONF_SPORT = "sport"
 CONF_SCAN_INTERVAL = "scan_interval"
 
@@ -21,12 +23,32 @@ LIVE_SCAN_INTERVAL_SECONDS = 60
 MIN_SCAN_INTERVAL = 5
 MAX_SCAN_INTERVAL = 120
 
-SPORTS = ["lacrosse", "hockey", "soccer", "basketball", "baseball", "football"]
+SPORTS = [
+    "hockey",
+    "lacrosse",
+    "soccer",
+    "basketball",
+    "baseball",
+    "football",
+    "rugby",
+    "volleyball",
+]
+
+SPORT_ICONS: dict[str, str] = {
+    "hockey": "mdi:hockey-sticks",
+    "lacrosse": "mdi:hockey-sticks",
+    "soccer": "mdi:soccer",
+    "basketball": "mdi:basketball",
+    "baseball": "mdi:baseball",
+    "football": "mdi:football",
+    "rugby": "mdi:rugby",
+    "volleyball": "mdi:volleyball",
+}
 
 STATUS_IN_PROGRESS = "In Progress"
 STATUS_FINAL = "Final"
 STATUS_FORFEIT = "Forfeit"
-STATUS_SCHEDULED = "Scheduled"
+STATUS_SCHEDULED = "Not Started"
 
 RECENT_RESULTS_DAYS = 7
 UPCOMING_GAMES_COUNT = 5
@@ -53,3 +75,4 @@ ATTR_HOME_SCORE = "home_score"
 ATTR_AWAY_SCORE = "away_score"
 ATTR_PERIOD = "period"
 ATTR_TIME_REMAINING = "time_remaining"
+ATTR_MAPS_URL = "maps_url"

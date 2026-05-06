@@ -25,6 +25,7 @@ from .const import (
     ATTR_HOME_TEAM,
     ATTR_LOCATION,
     ATTR_LOSSES,
+    ATTR_MAPS_URL,
     ATTR_OPPONENT,
     ATTR_OVERTIME_LOSSES,
     ATTR_PENALTY_MINUTES,
@@ -47,19 +48,20 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: ShiftStatsCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [
-            ShiftStatsNextGameSensor(coordinator, entry),
-            ShiftStatsNextGameCountdownSensor(coordinator, entry),
-            ShiftStatsLastResultSensor(coordinator, entry),
-            ShiftStatsStandingSensor(coordinator, entry),
-            ShiftStatsPlayerStatsSensor(coordinator, entry),
-            ShiftStatsUpcomingScheduleSensor(coordinator, entry),
-            ShiftStatsRecentLeagueResultsSensor(coordinator, entry),
-            ShiftStatsLeagueLiveGamesSensor(coordinator, entry),
-            ShiftStatsLiveScoreSensor(coordinator, entry),
-        ]
-    )
+    entities: list[SensorEntity] = [
+        ShiftStatsSeasonSensor(coordinator, entry),
+        ShiftStatsNextGameSensor(coordinator, entry),
+        ShiftStatsNextGameCountdownSensor(coordinator, entry),
+        ShiftStatsLastResultSensor(coordinator, entry),
+        ShiftStatsStandingSensor(coordinator, entry),
+        ShiftStatsUpcomingScheduleSensor(coordinator, entry),
+        ShiftStatsRecentLeagueResultsSensor(coordinator, entry),
+        ShiftStatsLeagueLiveGamesSensor(coordinator, entry),
+        ShiftStatsLiveScoreSensor(coordinator, entry),
+    ]
+    for player_id in coordinator.player_ids:
+        entities.append(ShiftStatsPlayerStatsSensor(coordinator, entry, player_id))
+    async_add_entities(entities)
 
 
 class ShiftStatsEntity(CoordinatorEntity[ShiftStatsCoordinator], SensorEntity):
@@ -94,6 +96,30 @@ class ShiftStatsEntity(CoordinatorEntity[ShiftStatsCoordinator], SensorEntity):
         return self.coordinator.data or {}
 
 
+class ShiftStatsSeasonSensor(ShiftStatsEntity):
+    _attr_name = "Season"
+    _attr_icon = "mdi:calendar-star"
+
+    def __init__(
+        self, coordinator: ShiftStatsCoordinator, entry: ConfigEntry
+    ) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = (
+            f"{DOMAIN}_{coordinator.season_id}_{coordinator.team_id}_season"
+        )
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.season_id
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "league_id": self.coordinator.league_id,
+            "season_id": self.coordinator.season_id,
+        }
+
+
 class ShiftStatsNextGameSensor(ShiftStatsEntity):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_name = "Next Game"
@@ -105,6 +131,7 @@ class ShiftStatsNextGameSensor(ShiftStatsEntity):
         self._attr_unique_id = (
             f"{DOMAIN}_{coordinator.season_id}_{coordinator.team_id}_next_game"
         )
+        self._attr_icon = coordinator.sport_icon
 
     def _next_scheduled_game(self) -> dict | None:
         for game in self._data().get("upcoming_games", []):
@@ -124,15 +151,18 @@ class ShiftStatsNextGameSensor(ShiftStatsEntity):
             return {}
         is_home = game["home_team_id"] == self.coordinator.team_id
         opponent = game["away_team_name"] if is_home else game["home_team_name"]
-        arena = game.get("arena", "")
-        arena_loc = game.get("arena_location", "")
-        location = f"{arena}, {arena_loc}".strip(", ") if arena or arena_loc else ""
-        return {
+        venue = game.get("venue", "")
+        venue_city = game.get("venue_city", "")
+        location = f"{venue}, {venue_city}".strip(", ") if venue or venue_city else ""
+        attrs = {
             ATTR_OPPONENT: opponent,
             ATTR_LOCATION: location,
             ATTR_HOME_OR_AWAY: "home" if is_home else "away",
             ATTR_GAME_ID: game.get("id"),
         }
+        if game.get("maps_url"):
+            attrs[ATTR_MAPS_URL] = game["maps_url"]
+        return attrs
 
 
 class ShiftStatsNextGameCountdownSensor(ShiftStatsEntity):
@@ -252,25 +282,35 @@ class ShiftStatsStandingSensor(ShiftStatsEntity):
 
 
 class ShiftStatsPlayerStatsSensor(ShiftStatsEntity):
-    _attr_name = "Player Stats"
     _attr_icon = "mdi:account-star-outline"
 
     def __init__(
-        self, coordinator: ShiftStatsCoordinator, entry: ConfigEntry
+        self, coordinator: ShiftStatsCoordinator, entry: ConfigEntry, player_id: int
     ) -> None:
         super().__init__(coordinator, entry)
+        self._player_id = player_id
+        try:
+            idx = coordinator.player_ids.index(player_id)
+            pname = coordinator.player_names[idx]
+        except (ValueError, IndexError):
+            pname = str(player_id)
+        self._attr_name = f"Player Stats {pname}"
         self._attr_unique_id = (
-            f"{DOMAIN}_{coordinator.season_id}_{coordinator.team_id}_player_stats"
+            f"{DOMAIN}_{coordinator.season_id}_{coordinator.team_id}_player_stats_{player_id}"
         )
+        self._attr_icon = coordinator.sport_icon
+
+    def _player_stats(self) -> dict:
+        return (self._data().get("player_stats") or {}).get(self._player_id, {})
 
     @property
     def native_value(self) -> str:
-        stats = self._data().get("player_stats") or {}
-        return stats.get("player_name", self.coordinator.player_name)
+        stats = self._player_stats()
+        return stats.get("player_name", str(self._player_id))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        stats = self._data().get("player_stats") or {}
+        stats = self._player_stats()
         return {
             ATTR_GOALS: stats.get("goals", 0),
             ATTR_ASSISTS: stats.get("assists", 0),
@@ -317,15 +357,16 @@ class ShiftStatsUpcomingScheduleSensor(ShiftStatsEntity):
             date_str = (
                 game["start_time"].isoformat() if game["start_time"] else None
             )
-            result.append(
-                {
-                    ATTR_DATE: date_str,
-                    ATTR_OPPONENT: opponent,
-                    ATTR_LOCATION: location,
-                    ATTR_HOME_OR_AWAY: "home" if is_home else "away",
-                    ATTR_GAME_ID: game.get("id"),
-                }
-            )
+            game_attrs: dict = {
+                ATTR_DATE: date_str,
+                ATTR_OPPONENT: opponent,
+                ATTR_LOCATION: location,
+                ATTR_HOME_OR_AWAY: "home" if is_home else "away",
+                ATTR_GAME_ID: game.get("id"),
+            }
+            if game.get("maps_url"):
+                game_attrs[ATTR_MAPS_URL] = game["maps_url"]
+            result.append(game_attrs)
         return {ATTR_GAMES: result}
 
 
@@ -405,7 +446,6 @@ class ShiftStatsLeagueLiveGamesSensor(ShiftStatsEntity):
 
 class ShiftStatsLiveScoreSensor(ShiftStatsEntity):
     _attr_name = "Live Score"
-    _attr_icon = "mdi:scoreboard-outline"
 
     def __init__(
         self, coordinator: ShiftStatsCoordinator, entry: ConfigEntry
@@ -414,6 +454,7 @@ class ShiftStatsLiveScoreSensor(ShiftStatsEntity):
         self._attr_unique_id = (
             f"{DOMAIN}_{coordinator.season_id}_{coordinator.team_id}_live_score"
         )
+        self._attr_icon = coordinator.sport_icon
 
     @property
     def native_value(self) -> str:

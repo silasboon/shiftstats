@@ -4,6 +4,9 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote_plus
+
+SEASON_CHECK_INTERVAL = timedelta(hours=12)
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -19,7 +22,9 @@ from .const import (
     CONF_DIVISION_ID,
     CONF_LEAGUE_ID,
     CONF_PLAYER_ID,
+    CONF_PLAYER_IDS,
     CONF_PLAYER_NAME,
+    CONF_PLAYER_NAMES,
     CONF_SCAN_INTERVAL,
     CONF_SEASON_ID,
     CONF_SPORT,
@@ -29,6 +34,7 @@ from .const import (
     DOMAIN,
     LIVE_SCAN_INTERVAL_SECONDS,
     RECENT_RESULTS_DAYS,
+    SPORT_ICONS,
     STATUS_FINAL,
     STATUS_FORFEIT,
     STATUS_IN_PROGRESS,
@@ -59,11 +65,10 @@ class ShiftStatsAPI:
         url = f"{API_BASE_URL}/login"
         headers = {
             "Accept": "application/json",
-            "Content-Type": "application/json",
             "X-Requested-With": API_REQUESTED_WITH,
         }
         try:
-            async with self._session.post(
+            async with self._session.get(
                 url, params={"key": self._api_key}, headers=headers
             ) as resp:
                 if resp.status != 200:
@@ -90,7 +95,6 @@ class ShiftStatsAPI:
         url = f"{API_BASE_URL}{path}"
         headers = {
             "Accept": "application/json",
-            "Content-Type": "application/json",
             "X-Requested-With": API_REQUESTED_WITH,
             "Authorization": f'StatsAuth ticket="{self._ticket_hash}"',
         }
@@ -174,24 +178,8 @@ class ShiftStatsAPI:
             return data.get("players", [])
         return []
 
-    async def get_division_leaders(
-        self,
-        division_id: int | str,
-        metrics: list[str],
-        limit: int = 500,
-    ) -> dict:
-        params: list[tuple[str, str]] = [
-            ("type", "Regular Season"),
-            ("limit", str(limit)),
-        ]
-        for metric in metrics:
-            params.append(("metrics[]", metric))
-        data = await self._request(f"/division/{division_id}/leaders", params=params)
-        return data if isinstance(data, dict) else {}
-
-
 def _parse_game_time(game: dict) -> datetime | None:
-    for key in ("start_time", "date_time", "date"):
+    for key in ("datetime_tz", "datetime", "date"):
         raw = game.get(key)
         if not raw:
             continue
@@ -206,28 +194,64 @@ def _parse_game_time(game: dict) -> datetime | None:
     return None
 
 
-def _normalize_game(raw: dict) -> dict:
-    home = raw.get("home_team") or {}
-    away = raw.get("away_team") or {}
+def _normalize_game(raw: dict, team_names: dict[int, str] | None = None) -> dict:
+    team_names = team_names or {}
+    stats = raw.get("stats") or {}
+    clock = raw.get("clock") or {}
+
+    home_id: int | None = raw.get("home_team_id")
+    away_id: int | None = raw.get("away_team_id")
+
+    # Scores live in stats sub-object for completed games
+    home_score = stats.get("home_score") if stats.get("home_score") else raw.get("home_score")
+    away_score = stats.get("away_score") if stats.get("away_score") else raw.get("away_score")
+
+    # Format clock seconds as M:SS
+    time_remaining: str | None = None
+    clock_secs = clock.get("time")
+    if clock_secs is not None:
+        try:
+            secs = int(clock_secs)
+            time_remaining = f"{secs // 60}:{secs % 60:02d}"
+        except (ValueError, TypeError):
+            pass
+
+    arena = (
+        raw.get("arena")
+        or raw.get("arena_name")
+        or raw.get("facility")
+        or raw.get("venue")
+        or ""
+    )
+    arena_location = (
+        raw.get("arena_location")
+        or raw.get("arena_city")
+        or raw.get("city")
+        or raw.get("location")
+        or ""
+    )
+    query_parts = [p for p in [arena, arena_location] if p]
+    maps_url = (
+        f"https://www.google.com/maps/search/?api=1&query={quote_plus(', '.join(query_parts))}"
+        if query_parts
+        else ""
+    )
+
     return {
         "id": raw.get("id"),
         "status": raw.get("status", "Unknown"),
         "start_time": _parse_game_time(raw),
-        "home_team_id": home.get("id"),
-        "home_team_name": home.get("name") or home.get("location", ""),
-        "away_team_id": away.get("id"),
-        "away_team_name": away.get("name") or away.get("location", ""),
-        "home_score": raw.get("home_score"),
-        "away_score": raw.get("away_score"),
-        "arena": raw.get("arena") or raw.get("venue") or raw.get("location") or "",
-        "arena_location": (
-            raw.get("arena_location")
-            or raw.get("arena_address")
-            or raw.get("arena_city")
-            or ""
-        ),
-        "period": raw.get("period"),
-        "time_remaining": raw.get("time_remaining") or raw.get("clock"),
+        "home_team_id": home_id,
+        "home_team_name": team_names.get(home_id, f"Team {home_id}") if home_id else "",
+        "away_team_id": away_id,
+        "away_team_name": team_names.get(away_id, f"Team {away_id}") if away_id else "",
+        "home_score": home_score,
+        "away_score": away_score,
+        "venue": arena,
+        "venue_city": arena_location,
+        "maps_url": maps_url,
+        "period": clock.get("period"),
+        "time_remaining": time_remaining,
     }
 
 
@@ -239,6 +263,12 @@ def ordinal(n: int) -> str:
     return f"{n}{suffix}"
 
 
+def _names_match(api_name: str, user_name: str) -> bool:
+    a = api_name.lower().strip()
+    b = user_name.lower().strip()
+    return a == b or b in a or a in b
+
+
 class ShiftStatsCoordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.league_id: str = entry.data[CONF_LEAGUE_ID]
@@ -246,8 +276,17 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
         self.team_id: int = entry.data[CONF_TEAM_ID]
         self.team_name: str = entry.data[CONF_TEAM_NAME]
         self.division_id: int = entry.data[CONF_DIVISION_ID]
-        self.player_id: int = entry.data[CONF_PLAYER_ID]
-        self.player_name: str = entry.data[CONF_PLAYER_NAME]
+        # Support both new multi-player format and old single-player installs
+        _player_ids = entry.data.get(CONF_PLAYER_IDS)
+        if _player_ids is None:
+            _old_id = entry.data.get(CONF_PLAYER_ID)
+            _player_ids = [_old_id] if _old_id else []
+        _player_names = entry.data.get(CONF_PLAYER_NAMES)
+        if _player_names is None:
+            _old_name = entry.data.get(CONF_PLAYER_NAME, "")
+            _player_names = [_old_name] if _old_name else []
+        self.player_ids: list[int] = _player_ids
+        self.player_names: list[str] = _player_names
         self.sport: str = entry.data.get(CONF_SPORT, "hockey")
 
         self._normal_interval = timedelta(minutes=entry.data[CONF_SCAN_INTERVAL])
@@ -255,6 +294,8 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
         self._was_live = False
         self._consecutive_failures = 0
         self._last_known_data: dict | None = None
+        self._last_season_check: datetime | None = None
+        self._entry = entry
         self._api = ShiftStatsAPI(async_get_clientsession(hass))
 
         super().__init__(
@@ -263,6 +304,10 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
             name=f"{DOMAIN}_{self.season_id}_{self.team_id}",
             update_interval=self._normal_interval,
         )
+
+    @property
+    def sport_icon(self) -> str:
+        return SPORT_ICONS.get(self.sport, "mdi:trophy-outline")
 
     async def _async_update_data(self) -> dict:
         try:
@@ -300,10 +345,27 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
         divisions = await self._api.get_season_divisions(self.season_id)
         division_ids = [d.get("id") for d in divisions if d.get("id")]
 
-        division_game_results = await asyncio.gather(
-            *[self._api.get_division_games(did) for did in division_ids],
-            return_exceptions=True,
+        # Fetch division teams and games concurrently — teams needed for name lookup
+        division_team_results, division_game_results = await asyncio.gather(
+            asyncio.gather(
+                *[self._api.get_division_teams(did) for did in division_ids],
+                return_exceptions=True,
+            ),
+            asyncio.gather(
+                *[self._api.get_division_games(did) for did in division_ids],
+                return_exceptions=True,
+            ),
         )
+
+        team_names: dict[int, str] = {}
+        for result in division_team_results:
+            if isinstance(result, Exception):
+                continue
+            for team in result:  # type: ignore[union-attr]
+                tid = team.get("id")
+                tname = team.get("name") or team.get("display_name") or ""
+                if tid and tname:
+                    team_names[tid] = tname
 
         all_league_raw: list[dict] = []
         for result in division_game_results:
@@ -312,7 +374,9 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
                 continue
             all_league_raw.extend(result)  # type: ignore[arg-type]
 
-        all_league_games = [_normalize_game(g) for g in all_league_raw]
+        all_league_games = [
+            _normalize_game(g, team_names) for g in all_league_raw
+        ]
 
         live_league_games = [
             g for g in all_league_games if g["status"] == STATUS_IN_PROGRESS
@@ -349,28 +413,23 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
             upcoming_raw,
             past_raw,
             standings_raw,
-            _players_raw,
-            leaders_raw,
+            players_raw,
         ) = await asyncio.gather(
             self._api.get_team_games(self.team_id, future=True, today=True),
             self._api.get_team_games(self.team_id, past=True),
             self._api.get_division_standings(self.division_id),
             self._api.get_team_players(self.team_id),
-            self._api.get_division_leaders(
-                self.division_id,
-                ["goals", "assists", "points", "penalty_minutes"],
-            ),
         )
 
         _sentinel = datetime.max.replace(tzinfo=dt_util.UTC)
         _sentinel_min = datetime.min.replace(tzinfo=dt_util.UTC)
 
         upcoming_games = sorted(
-            [_normalize_game(g) for g in upcoming_raw],
+            [_normalize_game(g, team_names) for g in upcoming_raw],
             key=lambda g: g["start_time"] or _sentinel,
         )
         past_games = sorted(
-            [_normalize_game(g) for g in past_raw],
+            [_normalize_game(g, team_names) for g in past_raw],
             key=lambda g: g["start_time"] or _sentinel_min,
             reverse=True,
         )
@@ -391,7 +450,19 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
             )
 
         standings = self._parse_standings(standings_raw)
-        player_stats = self._parse_player_stats(leaders_raw)
+        player_stats = self._parse_player_stats(players_raw)
+
+        # Auto-detect season transition when no upcoming games remain
+        if not upcoming_games and live_game is None:
+            now = dt_util.utcnow()
+            if (
+                self._last_season_check is None
+                or now - self._last_season_check > SEASON_CHECK_INTERVAL
+            ):
+                self._last_season_check = now
+                switched = await self._try_switch_season()
+                if switched:
+                    return await self._fetch_all_data()
 
         return {
             "upcoming_games": upcoming_games[:20],
@@ -404,44 +475,162 @@ class ShiftStatsCoordinator(DataUpdateCoordinator):
         }
 
     def _parse_standings(self, raw: dict) -> dict | None:
-        teams = raw.get("teams") or raw.get("standings") or []
+        # API returns teams array ordered by rank, each team has stats embedded
+        teams = raw.get("teams") or []
         if not teams:
             return None
-        for entry in teams:
-            team = entry.get("team") or {}
+        for rank, team in enumerate(teams, start=1):
             if team.get("id") == self.team_id:
-                rank = entry.get("rank", 0) or 0
+                s = (team.get("stats") or {}).get("Regular Season") or {}
                 return {
                     "rank": rank,
-                    "rank_display": ordinal(rank) if rank else "—",
-                    "wins": entry.get("wins", 0) or 0,
-                    "losses": entry.get("losses", 0) or 0,
-                    "overtime_losses": entry.get("overtime_losses")
-                    or entry.get("ot_losses", 0)
-                    or 0,
-                    "ties": entry.get("ties", 0) or 0,
-                    "points": entry.get("points", 0) or 0,
-                    "games_played": entry.get("games_played", 0) or 0,
+                    "rank_display": ordinal(rank),
+                    "wins": s.get("regulation_wins", 0) or 0,
+                    "losses": s.get("regulation_losses", 0) or 0,
+                    "overtime_losses": s.get("overtime_losses", 0) or 0,
+                    "ties": s.get("ties", 0) or 0,
+                    "points": s.get("points", 0) or 0,
+                    "games_played": s.get("games_played", 0) or 0,
                     "team_name": team.get("name", self.team_name),
                 }
         return None
 
-    def _parse_player_stats(self, raw: dict) -> dict:
-        stats: dict[str, Any] = {
-            "player_name": self.player_name,
-            "goals": 0,
-            "assists": 0,
-            "points": 0,
-            "penalty_minutes": 0,
-            "games_played": 0,
-        }
-        for metric in ("goals", "assists", "points", "penalty_minutes"):
-            entries = raw.get(metric) or []
-            for entry in entries:
-                player = entry.get("player") or {}
-                if player.get("id") == self.player_id:
-                    stats[metric] = entry.get("total", 0) or 0
-                    if not stats["games_played"] and entry.get("games_played"):
-                        stats["games_played"] = entry.get("games_played", 0) or 0
-                    break
-        return stats
+    def _parse_player_stats(self, players_raw: list[dict]) -> dict[int, dict]:
+        # Returns a dict keyed by player_id; stats embedded under stats["Regular Season"]
+        result: dict[int, dict] = {}
+        player_ids_set = set(self.player_ids)
+        for player in players_raw:
+            pid = player.get("id")
+            if pid not in player_ids_set:
+                continue
+            first = player.get("first_name") or ""
+            last = player.get("last_name") or ""
+            full_name = f"{first} {last}".strip()
+            s = (player.get("stats") or {}).get("Regular Season") or {}
+            result[pid] = {
+                "player_name": full_name,
+                "goals": s.get("goals", 0) or 0,
+                "assists": s.get("assists", 0) or 0,
+                "points": s.get("points", 0) or 0,
+                "penalty_minutes": s.get("penalty_minutes", 0) or 0,
+                "games_played": s.get("games_played", 0) or 0,
+            }
+        # Fill zeroes for any tracked player not found in the roster response
+        for pid, pname in zip(self.player_ids, self.player_names):
+            if pid not in result:
+                result[pid] = {
+                    "player_name": pname,
+                    "goals": 0,
+                    "assists": 0,
+                    "points": 0,
+                    "penalty_minutes": 0,
+                    "games_played": 0,
+                }
+        return result
+
+    async def _try_switch_season(self) -> bool:
+        """Find the season with the soonest upcoming game for this team and switch to it.
+
+        Returns True if a different season was found and applied.
+        """
+        try:
+            seasons_raw = await self._api._request(f"/league/{self.league_id}/seasons")
+        except Exception as err:
+            _LOGGER.debug("Season check failed: %s", err)
+            return False
+
+        if not isinstance(seasons_raw, list):
+            return False
+
+        now = dt_util.utcnow()
+        best: tuple[datetime, str, int, int] | None = None
+        # (soonest_game_dt, season_id, team_id, division_id)
+
+        for season in seasons_raw:
+            sid = str(season.get("id", ""))
+            if not sid or sid == str(self.season_id):
+                continue
+            try:
+                divisions = await self._api.get_season_divisions(sid)
+            except Exception:
+                continue
+
+            for div in divisions:
+                did = div.get("id")
+                if not did:
+                    continue
+                try:
+                    teams = await self._api.get_division_teams(did)
+                except Exception:
+                    continue
+
+                for team in teams:
+                    if not _names_match(team.get("name", ""), self.team_name):
+                        continue
+
+                    tid = team.get("id")
+                    try:
+                        upcoming = await self._api.get_team_games(
+                            tid, future=True, today=True
+                        )
+                    except Exception:
+                        continue
+
+                    for game in upcoming:
+                        gt = _parse_game_time(game)
+                        if gt and gt > now:
+                            if best is None or gt < best[0]:
+                                best = (gt, sid, tid, did)
+                        break  # found the team in this division, move to next season
+
+        if best is None:
+            return False
+
+        _, new_season, new_team, new_div = best
+        _LOGGER.info(
+            "Auto-switching %s from season %s to %s",
+            self.team_name,
+            self.season_id,
+            new_season,
+        )
+
+        # Re-match all tracked players by name in the new season
+        new_player_ids: list[int] = []
+        new_player_names: list[str] = []
+        try:
+            players = await self._api.get_team_players(new_team)
+            for old_id, old_name in zip(self.player_ids, self.player_names):
+                matched_id = old_id
+                matched_name = old_name
+                for p in players:
+                    fn = p.get("first_name") or ""
+                    ln = p.get("last_name") or ""
+                    full = f"{fn} {ln}".strip()
+                    if _names_match(full, old_name):
+                        matched_id = p.get("id", old_id)
+                        matched_name = full
+                        break
+                new_player_ids.append(matched_id)
+                new_player_names.append(matched_name)
+        except Exception:
+            new_player_ids = list(self.player_ids)
+            new_player_names = list(self.player_names)
+
+        self.season_id = new_season
+        self.team_id = new_team
+        self.division_id = new_div
+        self.player_ids = new_player_ids
+        self.player_names = new_player_names
+
+        self.hass.config_entries.async_update_entry(
+            self._entry,
+            data={
+                **self._entry.data,
+                CONF_SEASON_ID: new_season,
+                CONF_TEAM_ID: new_team,
+                CONF_DIVISION_ID: new_div,
+                CONF_PLAYER_IDS: new_player_ids,
+                CONF_PLAYER_NAMES: new_player_names,
+            },
+        )
+        return True
